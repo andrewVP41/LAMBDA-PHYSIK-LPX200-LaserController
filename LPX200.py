@@ -5,17 +5,20 @@ import sys
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtWidgets import QMainWindow
 from PyQt5.QtWidgets import QWidget
-from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QGridLayout
 from PyQt5.QtWidgets import QTextEdit
 from PyQt5.QtWidgets import QPushButton
 from PyQt5.QtWidgets import QVBoxLayout
+from PyQt5.QtWidgets import QMessageBox
 from functools import partial
+import argparse
 
 import pyvisa
-import h5py
-import time
-import numpy as np
+
+laser_instr = None  # set in main()
+
+# Commands that start laser emission or a gas routine need confirmation
+CONFIRM_PREFIXES = ('OPMODE=ON', 'OPMODE=NEW FILL', 'OPMODE=FLUSH', 'OPMODE=PURGE', 'OPMODE=ENERGY CAL')
 
 class View(QMainWindow):
     def __init__(self):
@@ -58,7 +61,7 @@ class View(QMainWindow):
         self.display.setFixedHeight(70)
         self.display.setReadOnly(True)
         #Set the laser status display
-        self.display.setPlainText("MODE : {MODE}\t\t{REPRATE} Hz  {VOLTAGE} kV  {ENERGY} mJ  {PRESSURE} mbar  {GasMix} \n".format(MODE=commRes("MODE?"),REPRATE=commRes("REPRATE?"),VOLTAGE=commRes("HV?"),ENERGY=commRes("EGY?"),PRESSURE=commRes("PRESSURE?"),GasMix=commRes("Menu?").split()[2]))
+        self.display.setPlainText(statusLine())
         # Add the display to the general layout
         self.generalLayout.addWidget(self.display)
         
@@ -76,9 +79,7 @@ class View(QMainWindow):
         """Clear the display."""
         self.display.setPlainText('')
         ##Set the laser status display
-        self.display.setPlainText("MODE : {MODE}\t\t{REPRATE} Hz  {VOLTAGE} kV  {ENERGY} mJ  {PRESSURE} mbar  {GasMix} \n".format(MODE=commRes("MODE?"),REPRATE=commRes("REPRATE?"),VOLTAGE=commRes("HV?"),ENERGY=commRes("EGY?"),PRESSURE=commRes("PRESSURE?"),GasMix=commRes("Menu?").split()[2]))
-        
-        
+        self.display.setPlainText(statusLine())
         
         
 class Control:
@@ -94,8 +95,19 @@ class Control:
         
         
     def sendCommand(self):
-        #print(self.view.displayText().split('\n')[1])
-        resp = self.evaluate(self.view.displayText().split('\n')[1])
+        lines = self.view.displayText().split('\n')
+        command = lines[1].strip() if len(lines) > 1 else ''
+        if not command:
+            return
+        if command.startswith(CONFIRM_PREFIXES):
+            answer = QMessageBox.question(
+                self.view, 'Confirm laser command',
+                f'Send "{command}" to the laser?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                self.view.clearDisplay()
+                return
+        resp = self.evaluate(command)
         self.view.setDisplayText(resp)
         
        
@@ -236,11 +248,11 @@ class Control:
     def connectSignals(self):
         """Connect signals and slots."""
         for btnText, btn in self.view.buttons.items():
-            if btnText not in {'ENTER','EXT','CLEAR','BREAK'} :
-                btn.clicked.connect(partial(self.buildCommand, btnText))   
             if btnText in {'F10','F1','F2','F3','F4','F5','F6','F7','F8','F9'}:
                 btn.clicked.connect(self.view.clearDisplay)
                 btn.clicked.connect(partial(self.buildCommand, f"{btnText} Button Not Configured"))
+            elif btnText not in {'ENTER','EXE','CLEAR','BREAK'} :
+                btn.clicked.connect(partial(self.buildCommand, btnText))
                 
             
         self.view.buttons['ENTER'].clicked.connect(self.sendCommand)
@@ -249,39 +261,45 @@ class Control:
         self.view.buttons['BREAK'].clicked.connect(self.view.clearDisplay)
         
 def commRes(command):
-    try :
-        res = laser_instr.query(command)
-    except :
-        #print("Error")
-        res = 'Not a valid Command'
-    else :
-        return res   
-    return res
+    """Send a command to the laser and return its reply as a string."""
+    try:
+        return laser_instr.query(command).strip()
+    except pyvisa.errors.VisaIOError as err:
+        print(f"VISA error on {command!r}: {err}")
+        return 'Not a valid Command'
+
+
+def statusLine():
+    """Laser status shown on the first line of the display."""
+    menu = commRes("MENU?").split()
+    gas_mix = menu[2] if len(menu) >= 3 else '?'
+    return "MODE : {}\t\t{} Hz  {} kV  {} mJ  {} mbar  {} \n".format(
+        commRes("MODE?"), commRes("REPRATE?"), commRes("HV?"),
+        commRes("EGY?"), commRes("PRESSURE?"), gas_mix)
         
 
 def main():
     """Main function."""  
-    #Set up pyvisa resource and port for communication
+    parser = argparse.ArgumentParser(description='Remote keypad for the Lambda Physik LPX 200 laser')
+    parser.add_argument('--port', default='ASRL4::INSTR', help='VISA resource name of the laser (default: %(default)s)')
+    args = parser.parse_args()
+
+    # Set up pyvisa resource and port for communication
     global laser_instr
     rm = pyvisa.ResourceManager()
-    print(rm.list_resources())
-    laser_instr = rm.open_resource('ASRL4::INSTR')
+    print("Available resources:", rm.list_resources())
+    laser_instr = rm.open_resource(args.port)
     laser_instr.write_termination = "\r"
     laser_instr.read_termination = "\r"
-    #print(commRes("OPMODE=ON"))
-    
-    
-    #Test h5py import
-    #h5py.run_tests()
-    
-    
+
     # Create an instance of QApplication
     lpx200 = QApplication(sys.argv)
-    # Show the calculator's GUI
+    # Show the keypad GUI
     view = View()
     view.show()
     model=commRes
-    Control(view=view,model=model)
+    view.controller = Control(view=view,model=model)  # keep a reference so it isn't garbage-collected
+    lpx200.aboutToQuit.connect(laser_instr.close)
     sys.exit(lpx200.exec_())
 
 if __name__ == '__main__':
