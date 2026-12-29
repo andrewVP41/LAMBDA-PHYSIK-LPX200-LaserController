@@ -12,7 +12,8 @@ import datetime
 import time
 
 import h5py
-import pyvisa
+
+from laser import LaserError, open_laser
 
 # Declare the fields to read from the laser, and used to name the columns in the HDF5 dataset.
 FIELDS = [
@@ -32,21 +33,20 @@ COLUMNS = field_names + MENU_FIELDS
 ERROR_REPLY = 'ERROR'
 
 
-def comm_res(instr, command):
-    """Send a query and return the reply, or ERROR_REPLY on a VISA error."""
+def comm_res(laser, command):
+    """Send a query and return the reply, or ERROR_REPLY if there was none."""
     try:
-        return instr.query(command).strip()
-    except pyvisa.errors.VisaIOError as err:
-        print(f"VISA error on {command!r}: {err}")
+        return laser.query(command)
+    except LaserError:
         return ERROR_REPLY
 
 
-def get_data(instr):
+def get_data(laser):
     """Read a row of laser status, in COLUMNS order."""
     row = [datetime.datetime.now().isoformat(timespec='seconds')]
-    row += [comm_res(instr, field[1]) for field in FIELDS[1:]]
+    row += [comm_res(laser, field[1]) for field in FIELDS[1:]]
 
-    menu = comm_res(instr, 'MENU?').split()
+    menu = comm_res(laser, 'MENU?').split()
     if len(menu) == 3:
         row += menu
     else:
@@ -54,16 +54,7 @@ def get_data(instr):
     return row
 
 
-def open_laser(port):
-    rm = pyvisa.ResourceManager()
-    print("Available resources:", rm.list_resources())
-    instr = rm.open_resource(port)
-    instr.write_termination = "\r"
-    instr.read_termination = "\r"
-    return instr
-
-
-def log_data(instr, samples, interval_s, out_dir='.'):
+def log_data(laser, samples, interval_s, out_dir='.'):
     """Poll the laser and append rows to today's HDF5 file as they arrive."""
     start = datetime.datetime.now()
     path = f"{out_dir}/{start:%Y-%m-%d}.hdf5"
@@ -78,7 +69,7 @@ def log_data(instr, samples, interval_s, out_dir='.'):
 
         try:
             for i in range(samples):
-                row = get_data(instr)
+                row = get_data(laser)
                 dset.resize(i + 1, axis=0)
                 dset[i] = row
                 f.flush()
@@ -99,11 +90,11 @@ def main():
     parser.add_argument('--samples', type=int, default=5, help='number of readings (default: 5)')
     args = parser.parse_args()
 
-    instr = open_laser(args.port)
+    laser = open_laser(args.port)
     try:
-        log_data(instr, args.samples, args.interval)
+        log_data(laser, args.samples, args.interval)
     finally:
-        instr.close()
+        laser.close()
 
 
 if __name__ == '__main__':
