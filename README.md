@@ -12,25 +12,25 @@ The LPX 200 is normally operated from a wired handheld keypad. It works, but it 
 
 ## What I built
 
-- **`LPX200.py`: keypad replacement GUI (PyQt5).** It reproduces the keypad's controls (run/stop, trigger, running mode, rep rate, voltage, energy, counters, gas menus and gas routines) and shows live status: operating mode, rep rate, voltage, beam energy, tube pressure and gas mix.
+- **`LPX200.py`: keypad replacement GUI (PyQt6).** It reproduces the keypad's controls (run/stop, trigger, running mode, rep rate, voltage, energy, counters, gas menus and gas routines) and shows live status: operating mode, rep rate, voltage, beam energy, tube pressure and gas mix.
 - **`LaserData.py`: data logger.** It polls the laser at a set interval and appends each reading to an HDF5 file, one dataset per run, so the data lines up with experiments and loads straight into Python or MATLAB.
 
 ## How it works
 
 ```
- PyQt5 GUI (View) ──button presses──▶ Control ──command strings──▶ PyVISA ──RS-232──▶ LPX 200
+ PyQt6 GUI (View) ──button presses──▶ Control ──command strings──▶ PyVISA ──RS-232──▶ LPX 200
        ▲                                                                                │
        └──────────────────────────── status replies ◀──────────────────────────────────┘
 ```
 
 - **Protocol.** The laser accepts ASCII commands over serial, terminated by `\r`. Setters look like `REPRATE=25` or `MODE=EGY PGR`, and queries like `HV?` or `PRESSURE?`. The GUI builds the command string as keys are pressed, shows it on the display line, and sends it on ENTER/EXE.
-- **Structure.** UI (`View`), command logic (`Control`) and serial I/O (`commRes`) are kept separate, so the protocol logic can be tested without hardware.
-- **Safety.** Commands that start laser emission or a gas routine (`OPMODE=ON`, `NEW FILL`, `FLUSH`, `PURGE`, `ENERGY CAL`) need a confirmation dialog. Serial errors are caught and shown instead of crashing the app.
+- **Structure.** UI (`View`), command logic (`Control`) and serial I/O (`laser.py`) are separate, so the command logic is tested against a simulated laser (`mock_laser.py`).
+- **Safety.** Commands that start laser emission or a gas routine (`OPMODE=ON`, `NEW FILL`, `FLUSH`, `PURGE`, `ENERGY CAL`) need a confirmation dialog. If the laser's state can't be read, RUN/STOP offers `OPMODE=OFF`, never `ON`. Only a command built from the keys can be sent, never other text on the display.
 - **Logging.** Rows are flushed to disk as they're read, so a crash or Ctrl+C keeps the data collected so far.
 
 | Keypad key | Command sent |
 |---|---|
-| RUN/STOP | `OPMODE=ON` / `OPMODE=OFF` (toggles from current state) |
+| RUN/STOP | `OPMODE=ON` / `OPMODE=OFF` (`ON` only if the laser reports it is off) |
 | TRIGGER | `TRIGGER=INT` / `TRIGGER=EXT` |
 | MODE | `MODE=HV` / `EGY PGR` / `EGY NGR` (cursor keys cycle) |
 | REPRATE / HV / EGY | `REPRATE=<Hz>` / `HV=<kV>` / `EGY=<mJ>` |
@@ -42,17 +42,29 @@ The LPX 200 is normally operated from a wired handheld keypad. It works, but it 
 ## Running it
 
 ```bash
-pip install pyqt5 pyvisa h5py
+pip install -r requirements.txt
+python LPX200.py --mock                                       # GUI with a simulated laser
 python LPX200.py --port ASRL4::INSTR                          # GUI
 python LaserData.py --port ASRL4::INSTR --interval 5 --samples 120   # log 10 minutes
 ```
 
-`--port` is the VISA resource name of the serial port. Both scripts print the available resources at startup.
+`--port` is the VISA resource name of the serial port. Both scripts print the available resources at startup. Connecting to a real laser also needs a VISA backend, such as NI-VISA.
+
+On macOS, if Qt reports that it can't find the "cocoa" plugin, the files in the virtual environment may be marked as hidden. `chflags -R nohidden .venv` fixes that.
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+The tests run against the simulated laser and in GitHub Actions on every push. The December 2026 rewrite of the command logic has been tested only this way, not on the real laser.
 
 > ⚠️ This software controls a Class 4 laser and its gas system. Use it only with the laser's own interlocks in place, and only if you're trained to operate the laser.
 
 ## What I'd do next
 
-- A mock instrument and automated tests, so the GUI can be developed and tested without the laser
+- Checking the simulated laser's replies against a real LPX 200
 - Polling status on a background thread, so the GUI never waits on the serial port
 - Packaging (`pyproject.toml`) with pinned dependencies
